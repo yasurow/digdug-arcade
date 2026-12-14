@@ -38,6 +38,8 @@ import {
   FYGAR_RIGHT_2,
   getPlayerSprite,
   GHOST_EYES_SPRITE,
+  LIFE_ICON_8X8,
+  PLAYER_DIG_RIGHT_2,
   POOKA_INFLATED,
   POOKA_LEFT_1,
   POOKA_LEFT_2,
@@ -54,12 +56,14 @@ export interface HudRenderState {
   readonly score: number;
   readonly highScore: number;
   readonly round: number;
+  readonly lives?: number;
   readonly muted?: boolean;
 }
 
 /**
  * Pure Canvas 2D pixel-art renderer (imageSmoothingEnabled = false).
- * Renders HUD, sky, 4 dirt strata, bitflag tunnels, player, harpoon, enemies, fire, rocks, vegetables, and popups.
+ * Renders TITLE, READY, PLAYING, DYING, STAGE_CLEAR, and GAME_OVER screens,
+ * HUD (score, high score, lives, round, mute), 4 strata, bitflag tunnels, entities, and popups.
  */
 export class Renderer {
   private readonly ctx: CanvasRenderingContext2D;
@@ -82,24 +86,32 @@ export class Renderer {
     this.drawExcavatedTunnels(grid);
     this.drawHud(hud);
     this.drawHarpoon(player);
-    this.drawPlayer(player);
+    this.drawPlayer(player, 0);
   }
 
   public renderEngine(engine: GameEngine, muted = false): void {
     this.ctx.imageSmoothingEnabled = false;
 
-    this.drawBackgroundRegions();
-    this.drawExcavatedTunnels(engine.grid);
-    this.drawHud({
+    const hud: HudRenderState = {
       score: engine.score,
       highScore: engine.highScore,
       round: engine.round,
+      lives: engine.lives,
       muted,
-    });
+    };
+
+    if (engine.phase === 'TITLE') {
+      this.drawTitleScreen(engine, hud);
+      return;
+    }
+
+    this.drawBackgroundRegions();
+    this.drawExcavatedTunnels(engine.grid);
+    this.drawHud(hud);
 
     this.drawVegetable(engine.vegetable);
     this.drawHarpoon(engine.player);
-    this.drawPlayer(engine.player);
+    this.drawPlayer(engine.player, engine.uiElapsed);
 
     for (const enemy of engine.enemies) {
       this.drawEnemy(enemy, engine.grid, engine.rocks);
@@ -110,6 +122,89 @@ export class Renderer {
     }
 
     this.drawScorePopups(engine.scorePopups);
+    this.drawPhaseOverlay(engine);
+  }
+
+  private drawTitleScreen(engine: GameEngine, hud: HudRenderState): void {
+    this.ctx.fillStyle = COLOR_HUD_BG;
+    this.ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+    // Decorative 4-strata side borders at bottom
+    for (let i = 0; i < DIRT_LAYERS.length; i++) {
+      const layer = DIRT_LAYERS[i];
+      if (!layer) {
+        continue;
+      }
+      this.ctx.fillStyle = layer.color;
+      this.ctx.fillRect(0, CANVAS_HEIGHT - (4 - i) * 6, CANVAS_WIDTH, 6);
+    }
+
+    this.drawHud({ ...hud, lives: 0 });
+
+    // Retro 2x pixel title logo with red shadow
+    this.drawScaledText('DIG DUG', 58, 46, 2, COLOR_TEXT_RED);
+    this.drawScaledText('DIG DUG', 56, 44, 2, COLOR_TEXT_WHITE);
+    this.drawCenteredText('1982 ARCADE EDITION', 66, COLOR_TEXT_YELLOW);
+
+    // Character & score cast table
+    this.drawSprite(PLAYER_DIG_RIGHT_2, 28, 86);
+    this.drawText('DIG DUG', 56, 90, COLOR_TEXT_WHITE);
+
+    this.drawSprite(POOKA_RIGHT_1, 28, 108);
+    this.drawText('POOKA   200-500', 56, 112, COLOR_TEXT_RED);
+
+    this.drawSprite(FYGAR_RIGHT_1, 28, 130);
+    this.drawText('FYGAR  400-1000', 56, 134, '#00D800');
+
+    this.drawSprite(ROCK_SPRITE, 28, 152);
+    this.drawText('ROCK  1000-8000', 56, 156, COLOR_TEXT_YELLOW);
+
+    this.drawSprite(VEGETABLE_SPRITES.CARROT, 28, 174);
+    this.drawText('VEGGIE 400-2000', 56, 178, '#F89868');
+
+    // Blinking start prompt
+    const blinkOn = Math.floor(engine.uiElapsed * 2.5) % 2 === 0;
+    if (blinkOn) {
+      this.drawCenteredText('PRESS ENTER', 206, COLOR_TEXT_YELLOW);
+    }
+
+    this.drawCenteredText('MOVE: ARROWS / WASD', 228, COLOR_TEXT_WHITE);
+    this.drawCenteredText('PUMP: SPACE / Z', 240, COLOR_TEXT_WHITE);
+    this.drawCenteredText('1UP : 10000 / 40000', 252, '#4090FF');
+  }
+
+  private drawPhaseOverlay(engine: GameEngine): void {
+    if (engine.phase === 'READY') {
+      this.drawBannerBox(40, 112, 144, 46);
+      this.drawCenteredText('PLAYER 1', 120, COLOR_TEXT_WHITE);
+      this.drawCenteredText('READY!', 132, COLOR_TEXT_YELLOW);
+      this.drawCenteredText(`ROUND ${engine.round}`, 144, COLOR_TEXT_RED);
+      return;
+    }
+
+    if (engine.phase === 'STAGE_CLEAR') {
+      this.drawBannerBox(36, 116, 152, 36);
+      this.drawCenteredText(`ROUND ${engine.round}`, 124, COLOR_TEXT_WHITE);
+      this.drawCenteredText('STAGE CLEAR!', 138, COLOR_TEXT_YELLOW);
+      return;
+    }
+
+    if (engine.phase === 'GAME_OVER') {
+      this.drawBannerBox(32, 108, 160, 52);
+      this.drawCenteredText('GAME OVER', 118, COLOR_TEXT_RED);
+      const blinkOn = Math.floor(engine.uiElapsed * 2.5) % 2 === 0;
+      if (blinkOn) {
+        this.drawCenteredText('PRESS ENTER', 138, COLOR_TEXT_YELLOW);
+      }
+    }
+  }
+
+  private drawBannerBox(x: number, y: number, w: number, h: number): void {
+    this.ctx.fillStyle = '#000000';
+    this.ctx.fillRect(x, y, w, h);
+    this.ctx.strokeStyle = COLOR_TEXT_WHITE;
+    this.ctx.lineWidth = 1;
+    this.ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
   }
 
   private drawBackgroundRegions(): void {
@@ -221,10 +316,17 @@ export class Renderer {
     return grid.isSubCellDug(col, row, subCol, subRow);
   }
 
-  private drawPlayer(player: Player): void {
+  private drawPlayer(player: Player, uiElapsed: number): void {
     const sprite = getPlayerSprite(player.direction, player.isDigging, player.animFrame);
-    if (player.isDead && player.deathCause === 'CRUSHED') {
-      this.drawScaledSprite(sprite, Math.round(player.x), Math.round(player.y) + 8, 1, 0.5);
+    if (player.isDead) {
+      if (player.deathCause === 'CRUSHED') {
+        this.drawScaledSprite(sprite, Math.round(player.x), Math.round(player.y) + 8, 1, 0.5);
+        return;
+      }
+      // Flashing death blink for enemy/fire hit
+      if (Math.floor(uiElapsed * 14) % 2 === 0) {
+        this.drawSprite(sprite, Math.round(player.x), Math.round(player.y));
+      }
       return;
     }
     this.drawSprite(sprite, Math.round(player.x), Math.round(player.y));
@@ -299,7 +401,6 @@ export class Renderer {
     const sprite = this.selectEnemyNormalSprite(enemy);
     this.drawSprite(sprite, Math.round(enemy.x), Math.round(enemy.y));
 
-    // Render Fygar active flame tiles
     const fireRect = enemy.getActiveFireRect(grid, rocks);
     if (fireRect !== null) {
       const fireSprite =
@@ -337,7 +438,6 @@ export class Renderer {
     if (!rock.isActive()) {
       return;
     }
-    // Clear black tunnel background behind intact rock tile
     const drawX = Math.round(rock.x + rock.wobbleOffsetX);
     const drawY = Math.round(rock.y);
     if (rock.state === 'SHATTERING') {
@@ -377,8 +477,49 @@ export class Renderer {
     this.drawText(highText, 88, 8, COLOR_TEXT_WHITE);
     this.drawText(roundText, 192, 8, COLOR_TEXT_WHITE);
 
+    // Row 1 (y = 16..31): Remaining player reserve life icons + MUTE indicator
+    const extraLives = Math.max(0, Math.min(7, (hud.lives ?? 0) - 1));
+    for (let i = 0; i < extraLives; i++) {
+      this.drawSprite(LIFE_ICON_8X8, 8 + i * 10, 20);
+    }
+
     if (hud.muted) {
-      this.drawText('MUTE', 8, 36, COLOR_TEXT_YELLOW);
+      this.drawText('MUTE', 184, 20, COLOR_TEXT_YELLOW);
+    }
+  }
+
+  private drawCenteredText(text: string, y: number, color: string): void {
+    const x = Math.max(0, Math.floor((CANVAS_WIDTH - text.length * 8) / 2));
+    this.drawText(text, x, y, color);
+  }
+
+  private drawScaledText(
+    text: string,
+    x: number,
+    y: number,
+    scale: number,
+    color: string,
+  ): void {
+    this.ctx.fillStyle = color;
+    const upper = text.toUpperCase();
+    for (let i = 0; i < upper.length; i++) {
+      const ch = upper[i] ?? ' ';
+      const glyph = BITMAP_FONT_8X8[ch] ?? BITMAP_FONT_8X8[' '];
+      if (!glyph) {
+        continue;
+      }
+      const gx = x + i * 8 * scale;
+      for (let row = 0; row < 8; row++) {
+        const mask = glyph[row] ?? 0;
+        if (mask === 0) {
+          continue;
+        }
+        for (let col = 0; col < 8; col++) {
+          if ((mask & (0x80 >> col)) !== 0) {
+            this.ctx.fillRect(gx + col * scale, y + row * scale, scale, scale);
+          }
+        }
+      }
     }
   }
 
@@ -410,10 +551,12 @@ export class Renderer {
     scaleX: number,
     scaleY: number,
   ): void {
-    const outW = Math.max(1, Math.round(TILE_SIZE * scaleX));
-    const outH = Math.max(1, Math.round(TILE_SIZE * scaleY));
+    const sRows = sprite.length;
+    const sCols = sprite[0]?.length ?? TILE_SIZE;
+    const outW = Math.max(1, Math.round(sCols * scaleX));
+    const outH = Math.max(1, Math.round(sRows * scaleY));
     for (let dy = 0; dy < outH; dy++) {
-      const srcR = Math.min(sprite.length - 1, Math.floor(dy / scaleY));
+      const srcR = Math.min(sRows - 1, Math.floor(dy / scaleY));
       const row = sprite[srcR];
       if (!row) {
         continue;

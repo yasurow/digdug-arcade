@@ -1,9 +1,20 @@
-import { SCORE_POPUP_DURATION, TILE_SIZE } from '../constants';
+import {
+  DYING_PHASE_DURATION,
+  EXTEND_SCORE_THRESHOLDS,
+  HIGH_SCORE_STORAGE_KEY,
+  INITIAL_LIVES,
+  READY_PHASE_DURATION,
+  SCORE_POPUP_DURATION,
+  STAGE_CLEAR_PHASE_DURATION,
+  TILE_SIZE,
+} from '../constants';
 import type {
   AudioFrameState,
   Direction,
+  GamePhase,
   InputState,
   ScorePopup,
+  ScoreStorage,
   SoundEvent,
   StageDefinition,
 } from '../types';
@@ -14,12 +25,16 @@ import { Rock } from './Rock';
 import { getStageDefinition, initializeStage, spawnStageEntities } from './stages';
 import { Vegetable } from './Vegetable';
 
-const DEATH_RECOVERY_DELAY = 1.0;
+export interface GameEngineOptions {
+  readonly initialPhase?: GamePhase;
+  readonly storage?: ScoreStorage | null;
+}
 
 /**
- * Core game world simulation coordinating Grid, Player, Enemies, Rocks,
- * Vegetable bonus target, score calculation, floating score popups, and pure audio events.
- * Pure TypeScript class with zero DOM/Canvas/Audio dependencies.
+ * Core game state machine & world simulation coordinating TITLE / READY / PLAYING /
+ * DYING / STAGE_CLEAR / GAME_OVER transitions, lives, 10k/40k 1UP extends,
+ * localStorage high-score persistence, entities, and pure audio events.
+ * Pure TypeScript class with zero direct DOM/Canvas/AudioContext dependencies.
  */
 export class GameEngine {
   public readonly grid: Grid;
@@ -29,20 +44,46 @@ export class GameEngine {
   public readonly vegetable: Vegetable;
   public scorePopups: ScorePopup[] = [];
 
+  public phase: GamePhase;
+  public phaseTimer = 0;
+  public uiElapsed = 0;
+
   public score = 0;
-  public highScore = 10000;
+  public highScore = 0;
+  public lives: number = INITIAL_LIVES;
   public round = 1;
 
+  private readonly storage: ScoreStorage | null;
   private currentStage: StageDefinition;
-  private deathTimer = 0;
+  private nextExtendIndex = 0;
   private readonly pendingSoundEvents: SoundEvent[] = [];
 
-  public constructor(initialRound = 1) {
+  public constructor(initialRound = 1, options: GameEngineOptions = {}) {
+    this.storage = options.storage ?? null;
+    this.highScore = this.readStoredHighScore();
     this.grid = new Grid();
     this.vegetable = new Vegetable();
     this.currentStage = getStageDefinition(initialRound);
     this.player = initializeStage(this.grid, this.currentStage);
     this.loadStage(initialRound);
+
+    this.phase = options.initialPhase ?? 'PLAYING';
+    if (this.phase === 'READY') {
+      this.enterReadyPhase();
+    }
+  }
+
+  /**
+   * Starts or restarts a full game from Round 1 with 3 lives and 0 score,
+   * preserving the stored high score and transitioning into READY (~2.0s + jingle).
+   */
+  public startNewGame(startRound = 1): void {
+    this.score = 0;
+    this.lives = INITIAL_LIVES;
+    this.nextExtendIndex = 0;
+    this.pendingSoundEvents.length = 0;
+    this.loadStage(startRound);
+    this.enterReadyPhase();
   }
 
   public loadStage(round: number): void {
@@ -54,7 +95,6 @@ export class GameEngine {
     this.rocks = spawned.rocks;
     this.vegetable.resetForStage(round);
     this.scorePopups = [];
-    this.deathTimer = 0;
   }
 
   public emitSoundEvent(event: SoundEvent): void {
@@ -71,6 +111,16 @@ export class GameEngine {
   }
 
   public getAudioFrameState(): AudioFrameState {
+    if (this.phase !== 'PLAYING') {
+      return {
+        isWalking: false,
+        isEscapeTempo: false,
+        isRockWobbling: false,
+        isRockFalling: false,
+        isFireActive: false,
+      };
+    }
+
     const isWalking = !this.player.isDead && this.player.isMoving;
     const isEscapeTempo = this.isLastEnemyEscaping();
     const isRockWobbling = this.rocks.some((r) => r.state === 'WOBBLING');
@@ -102,16 +152,98 @@ export class GameEngine {
       return;
     }
 
+    this.uiElapsed += dt;
     this.updateScorePopups(dt);
 
-    if (this.player.isDead) {
-      this.deathTimer -= dt;
-      if (this.deathTimer <= 0) {
-        this.respawnAfterDeath();
+    switch (this.phase) {
+      case 'TITLE': {
+        if (input.startJustPressed === true) {
+          this.startNewGame(1);
+        }
+        return;
       }
+
+      case 'READY': {
+        this.phaseTimer -= dt;
+        if (this.phaseTimer <= 0) {
+          this.phase = 'PLAYING';
+          this.phaseTimer = 0;
+        }
+        return;
+      }
+
+      case 'DYING': {
+        this.phaseTimer -= dt;
+        if (this.phaseTimer <= 0) {
+          this.lives = Math.max(0, this.lives - 1);
+          if (this.lives > 0) {
+            this.respawnAfterDeath();
+            this.enterReadyPhase();
+          } else {
+            this.persistHighScore();
+            this.phase = 'GAME_OVER';
+            this.phaseTimer = 0;
+          }
+        }
+        return;
+      }
+
+      case 'STAGE_CLEAR': {
+        this.phaseTimer -= dt;
+        if (this.phaseTimer <= 0) {
+          this.loadStage(this.round + 1);
+          this.enterReadyPhase();
+        }
+        return;
+      }
+
+      case 'GAME_OVER': {
+        if (input.startJustPressed === true) {
+          this.startNewGame(1);
+        }
+        return;
+      }
+
+      case 'PLAYING': {
+        this.updatePlaying(dt, input);
+        return;
+      }
+    }
+  }
+
+  public addScore(points: number, popupX?: number, popupY?: number): void {
+    if (points <= 0) {
       return;
     }
 
+    this.score += points;
+
+    // 1UP extend check at 10,000 and 40,000 pts (Section 4.5)
+    while (
+      this.nextExtendIndex < EXTEND_SCORE_THRESHOLDS.length &&
+      this.score >= (EXTEND_SCORE_THRESHOLDS[this.nextExtendIndex] ?? Number.POSITIVE_INFINITY)
+    ) {
+      this.nextExtendIndex++;
+      this.lives++;
+      this.emitSoundEvent({ type: 'BONUS_CHIME' });
+    }
+
+    if (this.score > this.highScore) {
+      this.highScore = this.score;
+      this.persistHighScore();
+    }
+
+    if (popupX !== undefined && popupY !== undefined) {
+      this.scorePopups.push({
+        x: popupX,
+        y: popupY,
+        score: points,
+        remainingTime: SCORE_POPUP_DURATION,
+      });
+    }
+  }
+
+  private updatePlaying(dt: number, input: InputState): void {
     // 1. Player movement, digging, and pump harpoon
     this.player.update(dt, input, this.grid, {
       enemies: this.enemies,
@@ -146,7 +278,7 @@ export class GameEngine {
           Math.abs(enemy.x - this.player.x) < TILE_SIZE - 5 &&
           Math.abs(enemy.y - this.player.y) < TILE_SIZE - 5
         ) {
-          this.triggerPlayerDeath('ENEMY');
+          this.enterDyingPhase('ENEMY');
         }
       }
 
@@ -159,7 +291,7 @@ export class GameEngine {
           this.player.y + TILE_SIZE - 3 > fireRect.y &&
           this.player.y + 3 < fireRect.y + fireRect.height
         ) {
-          this.triggerPlayerDeath('FIRE');
+          this.enterDyingPhase('FIRE');
         }
       }
     }
@@ -169,7 +301,8 @@ export class GameEngine {
       const wasDead = this.player.isDead;
       const landing = rock.update(dt, this.grid, this.enemies, this.player);
       if (!wasDead && this.player.isDead) {
-        this.deathTimer = DEATH_RECOVERY_DELAY;
+        this.phase = 'DYING';
+        this.phaseTimer = DYING_PHASE_DURATION;
         this.emitSoundEvent({ type: 'PLAYER_MISS' });
       }
       if (landing !== null) {
@@ -179,6 +312,10 @@ export class GameEngine {
         }
         this.vegetable.notifyRockDropped(this.round, this.currentStage.playerStart);
       }
+    }
+
+    if (this.player.isDead) {
+      return;
     }
 
     // 4. Vegetable bonus pickup & expiration
@@ -194,35 +331,24 @@ export class GameEngine {
 
     // 5. Stage clear check (all enemies defeated or last enemy escaped off top-left)
     if (this.enemies.length > 0 && this.enemies.every((e) => !e.isActiveInWorld())) {
-      this.loadStage(this.round + 1);
-      this.emitSoundEvent({ type: 'START_JINGLE' });
+      this.phase = 'STAGE_CLEAR';
+      this.phaseTimer = STAGE_CLEAR_PHASE_DURATION;
     }
   }
 
-  public addScore(points: number, popupX?: number, popupY?: number): void {
-    if (points <= 0) {
-      return;
-    }
-    this.score += points;
-    if (this.score > this.highScore) {
-      this.highScore = this.score;
-    }
-    if (popupX !== undefined && popupY !== undefined) {
-      this.scorePopups.push({
-        x: popupX,
-        y: popupY,
-        score: points,
-        remainingTime: SCORE_POPUP_DURATION,
-      });
-    }
+  private enterReadyPhase(): void {
+    this.phase = 'READY';
+    this.phaseTimer = READY_PHASE_DURATION;
+    this.emitSoundEvent({ type: 'START_JINGLE' });
   }
 
-  private triggerPlayerDeath(cause: 'ENEMY' | 'FIRE' | 'CRUSHED'): void {
+  private enterDyingPhase(cause: 'ENEMY' | 'FIRE' | 'CRUSHED'): void {
     if (this.player.isDead) {
       return;
     }
     this.player.kill(cause);
-    this.deathTimer = DEATH_RECOVERY_DELAY;
+    this.phase = 'DYING';
+    this.phaseTimer = DYING_PHASE_DURATION;
     this.emitSoundEvent({ type: 'PLAYER_MISS' });
   }
 
@@ -235,9 +361,37 @@ export class GameEngine {
         enemy.x = spec.col * TILE_SIZE;
         enemy.y = spec.row * TILE_SIZE;
         enemy.direction = spec.initialDirection;
+        enemy.facingHorizontal = spec.initialDirection === 'LEFT' ? 'LEFT' : 'RIGHT';
         enemy.state = 'CHASE';
         enemy.inflationStage = 0;
       }
+    }
+  }
+
+  private readStoredHighScore(): number {
+    if (!this.storage) {
+      return 0;
+    }
+    try {
+      const raw = this.storage.getItem(HIGH_SCORE_STORAGE_KEY);
+      if (raw === null) {
+        return 0;
+      }
+      const parsed = Number.parseInt(raw, 10);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private persistHighScore(): void {
+    if (!this.storage) {
+      return;
+    }
+    try {
+      this.storage.setItem(HIGH_SCORE_STORAGE_KEY, String(this.highScore));
+    } catch {
+      // Ignore storage quota/access errors
     }
   }
 

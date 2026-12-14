@@ -120,6 +120,14 @@ export const VEGETABLE_TABLE: readonly VegetableSpec[] = [
 
 export const SCORE_POPUP_DURATION = 1.0; // 1.0s floating yellow score popup
 
+// Game loop, lives, 1UP extend & high score persistence constants (Section 4.5 & Phase 4)
+export const INITIAL_LIVES = 3;
+export const EXTEND_SCORE_THRESHOLDS: readonly number[] = [10000, 40000] as const;
+export const HIGH_SCORE_STORAGE_KEY = 'digdug_arcade_high_score';
+export const READY_PHASE_DURATION = 2.0; // matches ~2.0s start jingle
+export const DYING_PHASE_DURATION = 1.1;
+export const STAGE_CLEAR_PHASE_DURATION = 1.6;
+
 // Tile excavation bitflags
 export const DIG_MASK_NONE = 0x0000;
 export const DIG_MASK_SUBCELLS = 0xffff;

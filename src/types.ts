@@ -1,5 +1,18 @@
 export type Direction = 'UP' | 'DOWN' | 'LEFT' | 'RIGHT';
 
+export type GamePhase =
+  | 'TITLE'
+  | 'READY'
+  | 'PLAYING'
+  | 'DYING'
+  | 'STAGE_CLEAR'
+  | 'GAME_OVER';
+
+export interface ScoreStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
 export interface GridCoord {
   readonly col: number;
   readonly row: number;
@@ -30,6 +43,7 @@ export interface DirtLayerSpec {
 export interface InputState {
   readonly moveDirection: Direction | null;
   readonly pumpJustPressed?: boolean;
+  readonly startJustPressed?: boolean;
 }
 
 export type SpriteMatrix = readonly (readonly number[])[];
