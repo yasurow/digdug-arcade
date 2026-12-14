@@ -6,8 +6,7 @@ import {
   FIXED_TIMESTEP,
   MAX_FRAME_DELTA,
 } from './constants';
-import { Grid } from './game/Grid';
-import { initializeStage, STAGE_1 } from './game/stages';
+import { GameEngine } from './game/GameEngine';
 import { Renderer } from './render/Renderer';
 import type { Direction, InputState } from './types';
 
@@ -21,6 +20,8 @@ const KEY_TO_DIRECTION: Readonly<Record<string, Direction>> = {
   ArrowRight: 'RIGHT',
   KeyD: 'RIGHT',
 };
+
+const PUMP_KEYS = new Set(['Space', 'KeyZ']);
 
 function applyIntegerCanvasScale(canvas: HTMLCanvasElement): void {
   const maxWidth = Math.max(CANVAS_WIDTH, window.innerWidth - 32);
@@ -43,10 +44,10 @@ function bootstrap(): void {
   window.addEventListener('resize', () => applyIntegerCanvasScale(canvasEl));
 
   const renderer = new Renderer(canvasEl);
-  const grid = new Grid();
-  const player = initializeStage(grid, STAGE_1);
+  const engine = new GameEngine(1);
 
   const directionStack: Direction[] = [];
+  let pumpPressQueued = false;
 
   window.addEventListener('keydown', (event: KeyboardEvent) => {
     const dir = KEY_TO_DIRECTION[event.code];
@@ -57,6 +58,14 @@ function bootstrap(): void {
         directionStack.splice(existingIdx, 1);
       }
       directionStack.push(dir);
+      return;
+    }
+
+    if (PUMP_KEYS.has(event.code)) {
+      event.preventDefault();
+      if (!event.repeat) {
+        pumpPressQueued = true;
+      }
     }
   });
 
@@ -73,6 +82,7 @@ function bootstrap(): void {
 
   window.addEventListener('blur', () => {
     directionStack.length = 0;
+    pumpPressQueued = false;
   });
 
   let lastTimestamp: number | null = null;
@@ -86,20 +96,18 @@ function bootstrap(): void {
     lastTimestamp = timestamp;
     accumulator += elapsedSeconds;
 
-    const currentDirection = directionStack[directionStack.length - 1] ?? null;
-    const input: InputState = { moveDirection: currentDirection };
-
     while (accumulator >= FIXED_TIMESTEP) {
-      player.update(FIXED_TIMESTEP, input, grid);
+      const currentDirection = directionStack[directionStack.length - 1] ?? null;
+      const input: InputState = {
+        moveDirection: currentDirection,
+        pumpJustPressed: pumpPressQueued,
+      };
+      pumpPressQueued = false;
+      engine.update(FIXED_TIMESTEP, input);
       accumulator -= FIXED_TIMESTEP;
     }
 
-    renderer.render(grid, player, {
-      score: 0,
-      highScore: 10000,
-      round: STAGE_1.round,
-    });
-
+    renderer.renderEngine(engine);
     window.requestAnimationFrame(frame);
   };
 

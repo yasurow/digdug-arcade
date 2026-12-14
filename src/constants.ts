@@ -1,4 +1,4 @@
-import type { DirtLayerSpec } from './types';
+import type { DirtLayerSpec, VegetableSpec } from './types';
 
 export const TILE_SIZE = 16;
 export const SUB_TILE_DIVISIONS = 4;
@@ -33,6 +33,8 @@ export const COLOR_SKY = '#4040FF';
 export const COLOR_TEXT_WHITE = '#FFFFFF';
 export const COLOR_TEXT_RED = '#E40010';
 export const COLOR_TEXT_YELLOW = '#F8B800';
+export const COLOR_HARPOON_WIRE = '#FFFFFF';
+export const COLOR_HARPOON_TIP = '#E40010';
 
 export const DIRT_LAYERS: readonly DirtLayerSpec[] = [
   {
@@ -75,11 +77,52 @@ export const PLAYER_SPEED_DIGGING = 51; // 51 px/sec (0.85 px/frame @ 60fps)
 export const CORNER_SNAP_THRESHOLD = 4; // ±4px grid center line auto-snap
 export const PLAYER_ANIM_FRAME_DURATION = 0.1; // seconds per animation toggle
 
+// Pump harpoon & inflation constants (Section 4.2)
+export const PUMP_MAX_LENGTH = 3 * TILE_SIZE; // 3 tiles = 48px
+export const PUMP_EXTEND_SPEED = 288; // px/sec (4.8 px/frame -> reaches 48px in 10 frames)
+export const ENEMY_DEFLATE_INTERVAL = 0.8; // ~0.8s per deflation step
+export const ENEMY_POP_DURATION = 0.25; // brief pop frame duration before removal
+
+// Enemy AI & Fygar fire constants (Section 4.3)
+export const ENEMY_SPEED_NORMAL = 48; // px/sec inside dug tunnels
+export const ENEMY_SPEED_ESCAPE = 56; // px/sec when last enemy escaping
+export const ENEMY_SPEED_GHOST = 28; // low-speed direct ghost movement through dirt
+export const ENEMY_GHOST_MIN_INTERVAL = 8.0; // 8-12s periodic ghost trigger
+export const ENEMY_GHOST_MAX_INTERVAL = 12.0;
+export const ENEMY_ANIM_FRAME_DURATION = 0.14;
+export const FYGAR_FIRE_TRIGGER_TILES = 3; // within 3 tiles (48px) horizontally
+export const FYGAR_FIRE_MAX_TILES = 3; // 2-3 tiles flame reach (up to 48px)
+export const FYGAR_FIRE_PREP_DURATION = 1.5; // 1.5s blinking warning
+export const FYGAR_FIRE_ACTIVE_DURATION = 0.8; // 0.8s active flame
+export const FYGAR_FIRE_COOLDOWN = 4.0; // cooldown between flame attacks
+
+// Enemy defeat base scores before layer multiplier (Section 4.5)
+export const SCORE_BASE_POOKA = 200;
+export const SCORE_BASE_FYGAR_VERTICAL = 200;
+export const SCORE_BASE_FYGAR_HORIZONTAL = 400;
+
+// Rock physics & multi-kill score constants (Section 4.4)
+export const ROCK_WOBBLE_DURATION = 0.7; // 0.7s ±1px pre-fall vibration
+export const ROCK_FALL_SPEED = 180; // 180 px/sec constant fall speed
+export const ROCK_SHATTER_DURATION = 0.35;
+export const ROCK_CRUSH_SCORES: readonly number[] = [0, 1000, 2500, 4000, 6000, 8000] as const;
+
+// Vegetable target constants (Section 4.5)
+export const VEGETABLE_TRIGGER_ROCK_COUNT = 2; // spawns when 2 rocks dropped in stage
+export const VEGETABLE_DURATION = 10.0; // 10s active window
+export const VEGETABLE_TABLE: readonly VegetableSpec[] = [
+  { kind: 'CARROT', points: 400 }, // Round 1
+  { kind: 'TURNIP', points: 600 }, // Round 2
+  { kind: 'MUSHROOM', points: 800 }, // Round 3
+  { kind: 'CUCUMBER', points: 1000 }, // Round 4
+  { kind: 'EGGPLANT', points: 2000 }, // Round 5+
+] as const;
+
+export const SCORE_POPUP_DURATION = 1.0; // 1.0s floating yellow score popup
+
 // Tile excavation bitflags
-// Bits 0..15 represent the 4x4 sub-cells (4x4px each) inside a 16x16 tile (1 = dug, 0 = dirt)
 export const DIG_MASK_NONE = 0x0000;
 export const DIG_MASK_SUBCELLS = 0xffff;
-// Bits 16..19 represent directional tunnel openings on tile edges
 export const DIG_OPEN_UP = 1 << 16;
 export const DIG_OPEN_RIGHT = 1 << 17;
 export const DIG_OPEN_DOWN = 1 << 18;

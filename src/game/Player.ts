@@ -1,4 +1,6 @@
 import {
+  CANVAS_HEIGHT,
+  CANVAS_WIDTH,
   CORNER_SNAP_THRESHOLD,
   PLAYABLE_MAX_X,
   PLAYABLE_MAX_Y,
@@ -7,11 +9,24 @@ import {
   PLAYER_ANIM_FRAME_DURATION,
   PLAYER_SPEED_DIGGING,
   PLAYER_SPEED_NORMAL,
+  PUMP_EXTEND_SPEED,
+  PUMP_MAX_LENGTH,
   SUB_TILE_SIZE,
   TILE_SIZE,
 } from '../constants';
 import type { Direction, GridCoord, InputState } from '../types';
+import type { Enemy } from './Enemy';
 import type { Grid } from './Grid';
+
+export interface RectBlocker {
+  isBlockingRect(x: number, y: number, width: number, height: number): boolean;
+}
+
+export interface PlayerUpdateContext {
+  readonly enemies?: readonly Enemy[];
+  readonly blockers?: readonly RectBlocker[];
+  readonly onEnemyPopped?: (enemy: Enemy, pumpDirection: Direction) => void;
+}
 
 function isHorizontal(direction: Direction): boolean {
   return direction === 'LEFT' || direction === 'RIGHT';
@@ -19,7 +34,7 @@ function isHorizontal(direction: Direction): boolean {
 
 /**
  * Player entity handling smooth pixel movement, ±4px corner auto-snap,
- * 85% digging speed slowdown, and walk/dig sprite animation state.
+ * 85% digging speed slowdown, 3-tile (48px) pump harpoon launch, and enemy inflation link.
  * Pure TypeScript class with zero DOM/Canvas/Audio dependencies.
  */
 export class Player {
@@ -29,6 +44,14 @@ export class Player {
   public isMoving = false;
   public isDigging = false;
   public animFrame: 0 | 1 = 0;
+
+  public harpoonActive = false;
+  public harpoonLength = 0;
+  public harpoonDirection: Direction = 'RIGHT';
+  public linkedEnemy: Enemy | null = null;
+
+  public isDead = false;
+  public deathCause: 'ENEMY' | 'FIRE' | 'CRUSHED' | null = null;
 
   private animTimer = 0;
   private activeDigSubCellKey: string | null = null;
@@ -45,8 +68,31 @@ export class Player {
     this.isMoving = false;
     this.isDigging = false;
     this.animFrame = 0;
+    this.harpoonActive = false;
+    this.harpoonLength = 0;
+    this.harpoonDirection = 'RIGHT';
+    this.linkedEnemy = null;
+    this.isDead = false;
+    this.deathCause = null;
     this.animTimer = 0;
     this.activeDigSubCellKey = null;
+  }
+
+  public kill(cause: 'ENEMY' | 'FIRE' | 'CRUSHED'): void {
+    if (this.isDead) {
+      return;
+    }
+    this.isDead = true;
+    this.deathCause = cause;
+    this.isMoving = false;
+    this.isDigging = false;
+    this.releaseHarpoon();
+  }
+
+  public releaseHarpoon(): void {
+    this.harpoonActive = false;
+    this.harpoonLength = 0;
+    this.linkedEnemy = null;
   }
 
   public getGridCoord(): GridCoord {
@@ -56,9 +102,128 @@ export class Player {
     };
   }
 
-  public update(dt: number, input: InputState, grid: Grid): void {
+  /**
+   * Computes the current harpoon line segment from player front to tip.
+   */
+  public getHarpoonSegment(): { x1: number; y1: number; x2: number; y2: number } | null {
+    if (!this.harpoonActive && this.linkedEnemy === null) {
+      return null;
+    }
+
+    const centerX = this.x + TILE_SIZE / 2;
+    const centerY = this.y + TILE_SIZE / 2;
+
+    if (this.linkedEnemy !== null) {
+      return {
+        x1: centerX,
+        y1: centerY,
+        x2: this.linkedEnemy.x + TILE_SIZE / 2,
+        y2: this.linkedEnemy.y + TILE_SIZE / 2,
+      };
+    }
+
+    switch (this.harpoonDirection) {
+      case 'RIGHT':
+        return {
+          x1: this.x + TILE_SIZE,
+          y1: centerY,
+          x2: this.x + TILE_SIZE + this.harpoonLength,
+          y2: centerY,
+        };
+      case 'LEFT':
+        return {
+          x1: this.x,
+          y1: centerY,
+          x2: this.x - this.harpoonLength,
+          y2: centerY,
+        };
+      case 'DOWN':
+        return {
+          x1: centerX,
+          y1: this.y + TILE_SIZE,
+          x2: centerX,
+          y2: this.y + TILE_SIZE + this.harpoonLength,
+        };
+      case 'UP':
+        return {
+          x1: centerX,
+          y1: this.y,
+          x2: centerX,
+          y2: this.y - this.harpoonLength,
+        };
+    }
+  }
+
+  public update(
+    dt: number,
+    input: InputState,
+    grid: Grid,
+    context: PlayerUpdateContext = {},
+  ): void {
+    if (this.isDead || dt <= 0) {
+      this.isMoving = false;
+      this.isDigging = false;
+      return;
+    }
+
+    // Clear link if linked enemy deflated back to 0 or died
+    if (
+      this.linkedEnemy !== null &&
+      (!this.linkedEnemy.isAlive() || this.linkedEnemy.inflationStage === 0)
+    ) {
+      this.releaseHarpoon();
+    }
+
+    const pumpPressed = input.pumpJustPressed === true;
+
+    // 1. Linked pumping state: player is immobilized while pumping linked enemy
+    if (this.linkedEnemy !== null) {
+      if (pumpPressed) {
+        this.isMoving = false;
+        this.isDigging = false;
+        const target = this.linkedEnemy;
+        const popped = target.inflate(this.harpoonDirection);
+        if (popped) {
+          context.onEnemyPopped?.(target, this.harpoonDirection);
+          this.releaseHarpoon();
+        }
+        return;
+      }
+
+      // If no movement key is pressed, remain immobilized holding the pump link
+      if (input.moveDirection === null) {
+        this.isMoving = false;
+        this.isDigging = false;
+        return;
+      }
+
+      // Pressing a movement key detaches the hose so player can reposition
+      this.releaseHarpoon();
+    }
+
+    // 2. Launching a new pump harpoon
+    if (pumpPressed && !this.harpoonActive) {
+      this.harpoonActive = true;
+      this.harpoonDirection = this.direction;
+      this.harpoonLength = 0;
+      this.isMoving = false;
+      this.isDigging = false;
+      this.activeDigSubCellKey = null;
+      this.advanceHarpoon(dt, grid, context);
+      return;
+    }
+
+    // 3. Harpoon currently extending in flight (immobilizes player)
+    if (this.harpoonActive) {
+      this.isMoving = false;
+      this.isDigging = false;
+      this.advanceHarpoon(dt, grid, context);
+      return;
+    }
+
+    // 4. Normal movement & digging
     const desiredDir = input.moveDirection;
-    if (desiredDir === null || dt <= 0) {
+    if (desiredDir === null) {
       this.isMoving = false;
       this.isDigging = false;
       this.activeDigSubCellKey = null;
@@ -69,7 +234,6 @@ export class Player {
     const moveDir = resolvedMove.moveDir;
     const maxStepCap = resolvedMove.maxStepCap;
 
-    // Probe leading edge for dirt before moving to determine normal vs digging speed
     const leadProbe = this.getLeadingEdgeProbe(moveDir);
     const willHitDirt =
       leadProbe !== null &&
@@ -84,21 +248,34 @@ export class Player {
 
     const prevX = this.x;
     const prevY = this.y;
+    let nextX = prevX;
+    let nextY = prevY;
 
     switch (moveDir) {
       case 'LEFT':
-        this.x = Math.max(PLAYABLE_MIN_X, this.x - step);
+        nextX = Math.max(PLAYABLE_MIN_X, this.x - step);
         break;
       case 'RIGHT':
-        this.x = Math.min(PLAYABLE_MAX_X, this.x + step);
+        nextX = Math.min(PLAYABLE_MAX_X, this.x + step);
         break;
       case 'UP':
-        this.y = Math.max(PLAYABLE_MIN_Y, this.y - step);
+        nextY = Math.max(PLAYABLE_MIN_Y, this.y - step);
         break;
       case 'DOWN':
-        this.y = Math.min(PLAYABLE_MAX_Y, this.y + step);
+        nextY = Math.min(PLAYABLE_MAX_Y, this.y + step);
         break;
     }
+
+    const blockers = context.blockers ?? [];
+    if (blockers.some((b) => b.isBlockingRect(nextX + 1, nextY + 1, TILE_SIZE - 2, TILE_SIZE - 2))) {
+      this.isMoving = false;
+      this.isDigging = false;
+      this.activeDigSubCellKey = null;
+      return;
+    }
+
+    this.x = nextX;
+    this.y = nextY;
 
     const moved = this.x !== prevX || this.y !== prevY;
     this.isMoving = moved;
@@ -125,11 +302,61 @@ export class Player {
     this.advanceAnimation(dt);
   }
 
-  /**
-   * Applies the ±4px corner snap rule when switching to an orthogonal axis.
-   * If outside ±4px of a grid center line, continues sliding toward the next
-   * grid line along the current axis without snapping prematurely.
-   */
+  private advanceHarpoon(dt: number, grid: Grid, context: PlayerUpdateContext): void {
+    const nextLength = Math.min(PUMP_MAX_LENGTH, this.harpoonLength + PUMP_EXTEND_SPEED * dt);
+    this.harpoonLength = nextLength;
+
+    const segment = this.getHarpoonSegment();
+    if (!segment) {
+      this.releaseHarpoon();
+      return;
+    }
+
+    const minX = Math.min(segment.x1, segment.x2) - 2;
+    const maxX = Math.max(segment.x1, segment.x2) + 2;
+    const minY = Math.min(segment.y1, segment.y2) - 2;
+    const maxY = Math.max(segment.y1, segment.y2) + 2;
+
+    // Check enemy hit along harpoon wire
+    const enemies = context.enemies ?? [];
+    for (const enemy of enemies) {
+      if (!enemy.isPumpable()) {
+        continue;
+      }
+      if (
+        enemy.x + TILE_SIZE - 2 >= minX &&
+        enemy.x + 2 <= maxX &&
+        enemy.y + TILE_SIZE - 2 >= minY &&
+        enemy.y + 2 <= maxY
+      ) {
+        this.linkedEnemy = enemy;
+        const popped = enemy.inflate(this.harpoonDirection);
+        if (popped) {
+          context.onEnemyPopped?.(enemy, this.harpoonDirection);
+          this.releaseHarpoon();
+        }
+        return;
+      }
+    }
+
+    // Stop and retract if tip hits screen boundary, blocking rock, solid dirt, or max 48px reach
+    const tipX = segment.x2;
+    const tipY = segment.y2;
+    const outOfBounds =
+      tipX < 0 ||
+      tipX > CANVAS_WIDTH ||
+      tipY < PLAYABLE_MIN_Y ||
+      tipY > CANVAS_HEIGHT;
+
+    const blockers = context.blockers ?? [];
+    const hitRock = blockers.some((b) => b.isBlockingRect(tipX - 1, tipY - 1, 2, 2));
+    const hitDirt = grid.hasDirtInRect(tipX - 1, tipY - 1, 2, 2);
+
+    if (outOfBounds || hitRock || hitDirt || this.harpoonLength >= PUMP_MAX_LENGTH) {
+      this.releaseHarpoon();
+    }
+  }
+
   private resolveDirectionWithCornerSnap(desiredDir: Direction): {
     moveDir: Direction;
     maxStepCap: number | null;
@@ -145,7 +372,6 @@ export class Player {
         return { moveDir: desiredDir, maxStepCap: null };
       }
 
-      // Outside ±4px: slide along current vertical direction toward the next row intersection
       const slideDir: Direction = !isHorizontal(this.direction)
         ? this.direction
         : this.y < alignedY
@@ -162,7 +388,6 @@ export class Player {
       };
     }
 
-    // desiredDir is UP or DOWN
     const nearestCol = Math.round(this.x / TILE_SIZE);
     const alignedX = nearestCol * TILE_SIZE;
     const diffX = Math.abs(this.x - alignedX);
@@ -173,7 +398,6 @@ export class Player {
       return { moveDir: desiredDir, maxStepCap: null };
     }
 
-    // Outside ±4px: slide along current horizontal direction toward the next column intersection
     const slideDir: Direction = isHorizontal(this.direction)
       ? this.direction
       : this.x < alignedX
@@ -186,7 +410,7 @@ export class Player {
     this.direction = slideDir;
     return {
       moveDir: slideDir,
-      maxStepCap: Math.max(0, Math.abs(targetX - this.x)),
+      maxStepCap: Math.max(0, Math.abs(targetX - this.y * 0 - this.x)),
     };
   }
 
