@@ -25,6 +25,8 @@ export interface RectBlocker {
 export interface PlayerUpdateContext {
   readonly enemies?: readonly Enemy[];
   readonly blockers?: readonly RectBlocker[];
+  readonly onPumpShoot?: () => void;
+  readonly onEnemyInflated?: (enemy: Enemy, stage: 1 | 2 | 3) => void;
   readonly onEnemyPopped?: (enemy: Enemy, pumpDirection: Direction) => void;
 }
 
@@ -186,6 +188,12 @@ export class Player {
         if (popped) {
           context.onEnemyPopped?.(target, this.harpoonDirection);
           this.releaseHarpoon();
+        } else if (
+          target.inflationStage === 1 ||
+          target.inflationStage === 2 ||
+          target.inflationStage === 3
+        ) {
+          context.onEnemyInflated?.(target, target.inflationStage);
         }
         return;
       }
@@ -209,6 +217,7 @@ export class Player {
       this.isMoving = false;
       this.isDigging = false;
       this.activeDigSubCellKey = null;
+      context.onPumpShoot?.();
       this.advanceHarpoon(dt, grid, context);
       return;
     }
@@ -334,6 +343,12 @@ export class Player {
         if (popped) {
           context.onEnemyPopped?.(enemy, this.harpoonDirection);
           this.releaseHarpoon();
+        } else if (
+          enemy.inflationStage === 1 ||
+          enemy.inflationStage === 2 ||
+          enemy.inflationStage === 3
+        ) {
+          context.onEnemyInflated?.(enemy, enemy.inflationStage);
         }
         return;
       }

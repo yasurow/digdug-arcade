@@ -1,5 +1,6 @@
 import './style.css';
 
+import { SoundEngine } from './audio/SoundEngine';
 import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
@@ -45,11 +46,28 @@ function bootstrap(): void {
 
   const renderer = new Renderer(canvasEl);
   const engine = new GameEngine(1);
+  const sound = new SoundEngine();
 
   const directionStack: Direction[] = [];
   let pumpPressQueued = false;
 
+  const unlockAudio = (): void => {
+    sound.unlock();
+  };
+
+  window.addEventListener('pointerdown', unlockAudio);
+
   window.addEventListener('keydown', (event: KeyboardEvent) => {
+    unlockAudio();
+
+    if (event.code === 'KeyM') {
+      event.preventDefault();
+      if (!event.repeat) {
+        sound.toggleMute();
+      }
+      return;
+    }
+
     const dir = KEY_TO_DIRECTION[event.code];
     if (dir !== undefined) {
       event.preventDefault();
@@ -83,6 +101,7 @@ function bootstrap(): void {
   window.addEventListener('blur', () => {
     directionStack.length = 0;
     pumpPressQueued = false;
+    sound.stopAllContinuous();
   });
 
   let lastTimestamp: number | null = null;
@@ -103,11 +122,22 @@ function bootstrap(): void {
         pumpJustPressed: pumpPressQueued,
       };
       pumpPressQueued = false;
+
+      const prevRound = engine.round;
       engine.update(FIXED_TIMESTEP, input);
+      if (engine.round !== prevRound) {
+        sound.resetBgm();
+      }
+
+      sound.update(
+        FIXED_TIMESTEP,
+        engine.getAudioFrameState(),
+        engine.consumeSoundEvents(),
+      );
       accumulator -= FIXED_TIMESTEP;
     }
 
-    renderer.renderEngine(engine);
+    renderer.renderEngine(engine, sound.isMuted());
     window.requestAnimationFrame(frame);
   };
 

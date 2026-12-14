@@ -54,6 +54,7 @@ export interface HudRenderState {
   readonly score: number;
   readonly highScore: number;
   readonly round: number;
+  readonly muted?: boolean;
 }
 
 /**
@@ -84,7 +85,7 @@ export class Renderer {
     this.drawPlayer(player);
   }
 
-  public renderEngine(engine: GameEngine): void {
+  public renderEngine(engine: GameEngine, muted = false): void {
     this.ctx.imageSmoothingEnabled = false;
 
     this.drawBackgroundRegions();
@@ -93,6 +94,7 @@ export class Renderer {
       score: engine.score,
       highScore: engine.highScore,
       round: engine.round,
+      muted,
     });
 
     this.drawVegetable(engine.vegetable);
@@ -374,6 +376,10 @@ export class Renderer {
     this.drawText(scoreText, 8, 8, COLOR_TEXT_WHITE);
     this.drawText(highText, 88, 8, COLOR_TEXT_WHITE);
     this.drawText(roundText, 192, 8, COLOR_TEXT_WHITE);
+
+    if (hud.muted) {
+      this.drawText('MUTE', 8, 36, COLOR_TEXT_YELLOW);
+    }
   }
 
   public drawSprite(sprite: SpriteMatrix, x: number, y: number): void {

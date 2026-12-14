@@ -1,5 +1,12 @@
 import { SCORE_POPUP_DURATION, TILE_SIZE } from '../constants';
-import type { Direction, InputState, ScorePopup, StageDefinition } from '../types';
+import type {
+  AudioFrameState,
+  Direction,
+  InputState,
+  ScorePopup,
+  SoundEvent,
+  StageDefinition,
+} from '../types';
 import { calculateEnemyPopScore, Enemy } from './Enemy';
 import { Grid } from './Grid';
 import { Player } from './Player';
@@ -11,7 +18,7 @@ const DEATH_RECOVERY_DELAY = 1.0;
 
 /**
  * Core game world simulation coordinating Grid, Player, Enemies, Rocks,
- * Vegetable bonus target, score calculation, and floating score popups.
+ * Vegetable bonus target, score calculation, floating score popups, and pure audio events.
  * Pure TypeScript class with zero DOM/Canvas/Audio dependencies.
  */
 export class GameEngine {
@@ -28,6 +35,7 @@ export class GameEngine {
 
   private currentStage: StageDefinition;
   private deathTimer = 0;
+  private readonly pendingSoundEvents: SoundEvent[] = [];
 
   public constructor(initialRound = 1) {
     this.grid = new Grid();
@@ -47,6 +55,37 @@ export class GameEngine {
     this.vegetable.resetForStage(round);
     this.scorePopups = [];
     this.deathTimer = 0;
+  }
+
+  public emitSoundEvent(event: SoundEvent): void {
+    this.pendingSoundEvents.push(event);
+  }
+
+  public consumeSoundEvents(): SoundEvent[] {
+    if (this.pendingSoundEvents.length === 0) {
+      return [];
+    }
+    const events = [...this.pendingSoundEvents];
+    this.pendingSoundEvents.length = 0;
+    return events;
+  }
+
+  public getAudioFrameState(): AudioFrameState {
+    const isWalking = !this.player.isDead && this.player.isMoving;
+    const isEscapeTempo = this.isLastEnemyEscaping();
+    const isRockWobbling = this.rocks.some((r) => r.state === 'WOBBLING');
+    const isRockFalling = this.rocks.some((r) => r.state === 'FALLING');
+    const isFireActive = this.enemies.some(
+      (e) => e.state === 'FIRE_ACTIVE' && e.getActiveFireRect(this.grid, this.rocks) !== null,
+    );
+
+    return {
+      isWalking,
+      isEscapeTempo,
+      isRockWobbling,
+      isRockFalling,
+      isFireActive,
+    };
   }
 
   public getAliveEnemies(): Enemy[] {
@@ -77,6 +116,12 @@ export class GameEngine {
     this.player.update(dt, input, this.grid, {
       enemies: this.enemies,
       blockers: this.rocks,
+      onPumpShoot: () => {
+        this.emitSoundEvent({ type: 'PUMP_SHOOT' });
+      },
+      onEnemyInflated: (_enemy: Enemy, stage: 1 | 2 | 3) => {
+        this.emitSoundEvent({ type: 'PUMP_INFLATE', stage });
+      },
       onEnemyPopped: (enemy: Enemy, pumpDirection: Direction) => {
         const pts = calculateEnemyPopScore(
           enemy.type,
@@ -85,6 +130,7 @@ export class GameEngine {
           this.grid,
         );
         this.addScore(pts, enemy.x, enemy.y);
+        this.emitSoundEvent({ type: 'ENEMY_POP' });
       },
     });
 
@@ -124,8 +170,10 @@ export class GameEngine {
       const landing = rock.update(dt, this.grid, this.enemies, this.player);
       if (!wasDead && this.player.isDead) {
         this.deathTimer = DEATH_RECOVERY_DELAY;
+        this.emitSoundEvent({ type: 'PLAYER_MISS' });
       }
       if (landing !== null) {
+        this.emitSoundEvent({ type: 'ROCK_LAND' });
         if (landing.awardedScore > 0) {
           this.addScore(landing.awardedScore, landing.x, landing.y);
         }
@@ -141,11 +189,13 @@ export class GameEngine {
         this.currentStage.playerStart.col * TILE_SIZE,
         this.currentStage.playerStart.row * TILE_SIZE,
       );
+      this.emitSoundEvent({ type: 'BONUS_CHIME' });
     }
 
     // 5. Stage clear check (all enemies defeated or last enemy escaped off top-left)
     if (this.enemies.length > 0 && this.enemies.every((e) => !e.isActiveInWorld())) {
       this.loadStage(this.round + 1);
+      this.emitSoundEvent({ type: 'START_JINGLE' });
     }
   }
 
@@ -168,8 +218,12 @@ export class GameEngine {
   }
 
   private triggerPlayerDeath(cause: 'ENEMY' | 'FIRE' | 'CRUSHED'): void {
+    if (this.player.isDead) {
+      return;
+    }
     this.player.kill(cause);
     this.deathTimer = DEATH_RECOVERY_DELAY;
+    this.emitSoundEvent({ type: 'PLAYER_MISS' });
   }
 
   private respawnAfterDeath(): void {
